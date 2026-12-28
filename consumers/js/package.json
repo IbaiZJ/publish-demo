@@ -1,0 +1,7 @@
+{
+  "name": "consumer",
+  "private": true,
+  "dependencies": {
+    "@ibaizj/lendit-pricing": "1.1.0"
+  }
+}
