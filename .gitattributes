@@ -1,0 +1,4 @@
+# Linux scripts do not work with Windows line endings
+*.sh text eol=lf
+mvnw text eol=lf
+*.cmd text eol=crlf
