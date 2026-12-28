@@ -1,0 +1,142 @@
+name: publish-packages
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------- 1) version and tests
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.VERSION }}
+      channel: ${{ steps.v.outputs.CHANNEL }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0              # version.sh needs the tags
+      - id: v
+        run: .github/scripts/version.sh | tee -a "$GITHUB_OUTPUT"
+
+  # The three packages have the same version, so none is published until all the tests pass
+  test:
+    name: tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: C#
+        run: dotnet test dotnet-lib/tests/LendIt.Pricing.Tests --configuration Release
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Java
+        working-directory: java-lib
+        run: ./mvnw -B -ntp verify
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: JavaScript
+        working-directory: js-lib
+        run: npm test
+
+  # ---------------------------------------------------------------- 2) publish, never from a pull request
+  nuget:
+    name: publish NuGet
+    needs: [version, test]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.version.outputs.channel == 'release' && 'production' || 'test' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NUGET_KEY: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Pack with the calculated version
+        run: |
+          dotnet pack dotnet-lib/src/LendIt.Pricing --configuration Release -p:Version="$VERSION" --output out
+          unzip -l "out/LendIt.Pricing.$VERSION.nupkg"
+      - name: Publish in GitHub Packages
+        run: >
+          dotnet nuget push "out/*.nupkg"
+          --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json"
+          --api-key "$NUGET_KEY" --skip-duplicate
+
+  maven:
+    name: publish Maven
+    needs: [version, test]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.version.outputs.channel == 'release' && 'production' || 'test' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          server-id: github           # writes settings.xml with the names of the two variables below
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - name: Set the calculated version and publish in GitHub Packages
+        working-directory: java-lib
+        run: |
+          ./mvnw -B -ntp org.codehaus.mojo:versions-maven-plugin:2.18.0:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+          ./mvnw -B -ntp deploy
+          unzip -l "target/lendit-pricing-$VERSION.jar"
+
+  npm:
+    name: publish npm
+    needs: [version, test]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.version.outputs.channel == 'release' && 'production' || 'test' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ needs.version.outputs.channel }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}     # read by js-lib/.npmrc
+    defaults:
+      run:
+        working-directory: js-lib
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Set the calculated version
+        run: npm version "$VERSION" --no-git-tag-version
+      - name: Publish in GitHub Packages with the npm tag of the channel
+        run: |
+          case "$CHANNEL" in
+            dev) tag=dev ;;
+            rc)  tag=next ;;
+            *)   tag=latest ;;
+          esac
+          npm publish --tag "$tag"
+          npm view @ibaizj/lendit-pricing dist-tags
