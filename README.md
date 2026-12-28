@@ -20,6 +20,8 @@ cd java-lib && ./mvnw test
 cd js-lib && npm test
 ```
 
+The projects in `consumers/` install the published packages.
+
 ## Versions
 
 The version comes from the Git tags, and nobody writes it by hand. The rules are in [docs/versioning.md](docs/versioning.md).
